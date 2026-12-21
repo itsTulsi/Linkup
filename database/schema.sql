@@ -60,7 +60,9 @@ create index if not exists messages_pair_created_at_idx
 -- Ensure Data API roles can access public tables (RLS enforces row-level access).
 grant usage on schema public to anon, authenticated;
 grant select, insert, update on public.profiles to authenticated;
-grant select, insert, update, delete on public.friend_requests to authenticated;
+grant select, insert, delete on public.friend_requests to authenticated;
+revoke update on public.friend_requests from authenticated;
+grant update (status) on public.friend_requests to authenticated;
 grant select, insert on public.messages to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
@@ -125,7 +127,8 @@ create policy "profiles_update_own"
   using ((select auth.uid()) = id)
   with check ((select auth.uid()) = id);
 
--- friend_requests: visible only to sender/receiver; sender creates/cancels; only receiver accepts/declines.
+-- friend_requests: visible only to sender/receiver; sender creates pending or cancels pending;
+-- only receiver accepts/declines pending; either person can clear a declined row.
 drop policy if exists "friend_requests_select_own" on public.friend_requests;
 create policy "friend_requests_select_own"
   on public.friend_requests
@@ -144,6 +147,7 @@ create policy "friend_requests_insert_sender"
   with check (
     (select auth.uid()) = sender_id
     and sender_id <> receiver_id
+    and status = 'pending'
   );
 
 drop policy if exists "friend_requests_update_receiver" on public.friend_requests;
@@ -151,7 +155,10 @@ create policy "friend_requests_update_receiver"
   on public.friend_requests
   for update
   to authenticated
-  using ((select auth.uid()) = receiver_id)
+  using (
+    (select auth.uid()) = receiver_id
+    and status = 'pending'
+  )
   with check (
     (select auth.uid()) = receiver_id
     and status in ('accepted', 'declined')
@@ -165,6 +172,19 @@ create policy "friend_requests_delete_sender_pending"
   using (
     (select auth.uid()) = sender_id
     and status = 'pending'
+  );
+
+drop policy if exists "friend_requests_delete_declined" on public.friend_requests;
+create policy "friend_requests_delete_declined"
+  on public.friend_requests
+  for delete
+  to authenticated
+  using (
+    status = 'declined'
+    and (
+      (select auth.uid()) = sender_id
+      or (select auth.uid()) = receiver_id
+    )
   );
 
 -- messages: visible only to sender/receiver; sendable only between accepted friends.
